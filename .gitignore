@@ -1,0 +1,9 @@
+.toolchain/
+.gradle/
+build/
+bin/
+obj/
+dist/
+local.properties
+settings.json
+.kotlin/

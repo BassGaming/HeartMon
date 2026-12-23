@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HeartMon</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c; --grid: #303030; --axis: #474747; --line: #eb6263;
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; padding: 16px; max-width: 1500px; background: var(--page); color: var(--ink); font: 15px/1.45 system-ui, "Segoe UI", sans-serif; }
+section { background: var(--surface); border-radius: 10px; padding: 16px; margin-bottom: 12px; }
+h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
+button, input, select { font: inherit; color: var(--ink); background: #262626; border: 1px solid var(--axis); border-radius: 6px; padding: 7px 12px; min-height: 40px; }
+button { cursor: pointer; }
+button:hover { background: #303030; }
+button.main { background: #bd4748; border-color: #bd4748; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.push { margin-left: auto; }
+.dim { color: var(--ink2); }
+#bpm { font-size: 76px; line-height: 1; font-weight: 600; min-width: 2ch; }
+#bpm.old { color: var(--ink2); }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+#spark { flex: 1 1 260px; height: 80px; min-width: 0; }
+canvas { display: block; width: 100%; }
+#chart { height: 340px; touch-action: pan-y; cursor: crosshair; }
+#over { height: 46px; margin-top: 8px; touch-action: none; cursor: ew-resize; }
+.stats { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 14px 0 0; }
+.stats div { font-size: 22px; font-weight: 600; }
+.stats span { display: block; font-size: 13px; font-weight: 400; color: var(--ink2); }
+#zones { display: flex; gap: 2px; height: 14px; margin: 14px 0 8px; }
+#zones i { border-radius: 3px; min-width: 2px; }
+#legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--ink2); }
+.cols { display: grid; grid-template-columns: 3fr 2fr; gap: 12px; }
+.cols > section { min-width: 0; }
+@media (max-width: 820px) { .cols { grid-template-columns: 1fr; gap: 0; } #chart { height: 260px; } }
+.scroll { overflow: auto; max-height: 380px; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th { text-align: right; font-weight: 400; font-size: 13px; color: var(--ink2); position: sticky; top: 0; background: var(--surface); }
+td { text-align: right; border-top: 1px solid var(--grid); }
+th, td { padding: 6px 8px; white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+td button { padding: 4px 9px; min-height: 32px; }
+td .link { background: none; border: 0; padding: 4px 0; text-decoration: underline; text-underline-offset: 3px; }
+#msg { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #303030; border-radius: 8px; padding: 10px 16px; }
+#msg:empty { display: none; }
+label input { width: 84px; margin-left: 6px; }
+[hidden] { display: none !important; }
+</style>
+
+<section id="pair" hidden>
+  <h2>Enter the pairing code</h2>
+  <p class="dim">The HeartMon phone app shows it under Settings and PC.</p>
+  <form class="row" id="pairForm"><input id="code" aria-label="Pairing code" autocomplete="off" maxlength="8"><button class="main">Connect</button></form>
+</section>
+
+<main id="app" hidden>
+<section class="row" style="gap:20px">
+  <div>
+    <div id="bpm" aria-live="off">--</div>
+    <div><i class="swatch" id="zoneDot"></i><span id="zone" class="dim">No live data</span></div>
+  </div>
+  <canvas id="spark" role="img" aria-label="Heart rate over the last five minutes"></canvas>
+  <div class="row">
+    <button id="rec" class="main">Start recording</button>
+    <button id="mark">Set marker</button>
+  </div>
+</section>
+
+<section>
+  <div class="row" style="margin-bottom:12px">
+    <select id="session" aria-label="Session"></select>
+    <button id="rename">Rename</button>
+    <button id="fit">Show all</button>
+    <button id="follow" aria-pressed="false">Follow live</button>
+    <select id="clock" aria-label="Time display"><option value="0">Time of day</option><option value="1">Elapsed time</option></select>
+    <span class="push"></span>
+    <button id="csv">Export CSV</button>
+    <button id="del">Delete</button>
+  </div>
+  <canvas id="chart" tabindex="0" role="img" aria-label="Heart rate timeline. Arrow keys move, plus and minus zoom. The markers table lists the values."></canvas>
+  <canvas id="over" role="img" aria-label="Whole session. Drag to choose the visible part."></canvas>
+  <div class="stats" id="stats"></div>
+  <div id="zones"></div>
+  <div id="legend"></div>
+</section>
+
+<div class="cols">
+<section>
+  <h2>Laps and markers</h2>
+  <div class="scroll"><table id="laps"></table></div>
+</section>
+<section>
+  <h2>Biggest rises</h2>
+  <p class="dim" style="margin-top:0">Where your heart rate climbed fastest within 30 seconds.</p>
+  <div class="scroll"><table id="rises"></table></div>
+</section>
+</div>
+
+<section>
+  <h2>Settings and PC</h2>
+  <form class="row" id="setForm">
+    <label>Resting <input id="rest" type="number" min="30" max="120" required></label>
+    <label>Maximum <input id="max" type="number" min="130" max="230" required></label>
+    <label>Alert from <input id="alert" type="number" min="0" max="230" required></label>
+    <label>Update rate <select id="rate"><option value="1">Every second (most battery)</option><option value="5">Every 5 seconds</option><option value="30">Every 30 seconds (least battery)</option></select></label>
+    <button>Save</button><span class="dim">Alert 0 is off. Zones follow resting and maximum. Every rate records one reading per second.</span>
+  </form>
+  <p id="pc" class="dim"></p>
+  <div class="row"><span id="version" class="dim"></span><button id="update" class="main" hidden></button></div>
+</section>
+</main>
+<div id="msg" role="status"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const ZONES = [["Calm", "#8f3334", 0], ["Active", "#bd4748", .2], ["Tense", "#eb6263", .35], ["Hard", "#f29a9a", .5], ["Very hard", "#fad2d2", .7]];
+const GAP = 15000; // no line is drawn across a longer hole
+let key = decodeURIComponent(location.hash.slice(1));
+let set = {rest: 60, max: 190, alert: 0, rate: 5};
+let live = [], recording = false;
+let sessions = [], cur = null, S = [], M = [];
+let v0 = 0, v1 = 1, zero = 0, following = false, hover = null;
+
+const zoneOf = b => { const r = (b - set.rest) / (set.max - set.rest); let z = 0; ZONES.forEach((d, i) => { if (r >= d[2]) z = i; }); return z; };
+const zoneFrom = i => Math.round(set.rest + ZONES[i][2] * (set.max - set.rest));
+const two = n => String(n).padStart(2, "0");
+const dur = ms => { const s = Math.round(Math.abs(ms) / 1000), h = Math.floor(s / 3600); return (ms < 0 ? "-" : "") + (h ? h + ":" + two(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ":" + two(s % 60); };
+const clock = t => $("clock").value === "1" ? dur(t - zero) : new Date(t).toLocaleTimeString([], {hour12: false});
+const day = t => new Date(t).toLocaleString([], {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false});
+let msgTimer;
+function say(text) { $("msg").textContent = text; clearTimeout(msgTimer); msgTimer = setTimeout(() => $("msg").textContent = "", 5000); }
+
+async function call(path, args = {}, method = "GET") {
+  let r;
+  try { r = await fetch(path + "?" + new URLSearchParams({...args, k: key}), {method}); }
+  catch (e) { say("The phone does not answer. Open HeartMon on it."); throw e; }
+  if (r.status === 403) { askCode(); throw new Error("code"); }
+  if (!r.ok) { const t = await r.text(); say(t); throw new Error(t); }
+  return r;
+}
+const post = (path, args) => call(path, args, "POST");
+const get = async (path, args) => (await call(path, args)).json();
+
+/* ---- data ---- */
+const at = (a, t) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; a[m][0] < t ? lo = m + 1 : hi = m; } return lo; };
+const slice = (a, t0, t1) => a.slice(at(a, t0), at(a, t1 + 1));
+/** Adds readings in time order; late ones arrive when the watch was out of reach. */
+function merge(a, more) {
+  if (!more.length) return a;
+  const inOrder = !a.length || more[0][0] > a[a.length - 1][0];
+  a.push(...more);
+  return inOrder ? a : [...new Map(a).entries()].sort((x, y) => x[0] - y[0]);
+}
+function sum(a) {
+  if (!a.length) return null;
+  let min = 999, max = 0, total = 0;
+  for (const [, b] of a) { total += b; if (b < min) min = b; if (b > max) max = b; }
+  return {min, max, avg: Math.round(total / a.length)};
+}
+
+async function loadSessions(pick) {
+  sessions = await get("/sessions");
+  $("session").replaceChildren(...sessions.map(s => new Option(`${s.name || "Session"} · ${day(s.start)} · ${dur(s.stop - s.start)} · avg ${s.avg}`, s.start)));
+  if (!sessions.length) { cur = null; S = []; M = []; $("session").append(new Option("No recordings yet")); render(); return; }
+  await open(sessions.find(s => s.start === pick) || sessions[0]);
+}
+async function open(s, keepView) {
+  const d = await get("/data", {from: s.start, to: s.stop + 60000});
+  cur = s; S = d.s; M = d.m;
+  $("session").value = s.start;
+  if (!keepView) { v0 = s.start; v1 = Math.max(s.stop, s.start + 60000); zero = s.start; if (following && s === sessions[0]) { v1 = s.stop; v0 = v1 - 300000; } }
+  render();
+}
+
+let feed;
+function connect() {
+  if (feed) feed.close();
+  feed = new EventSource("/live?k=" + encodeURIComponent(key));
+  let first = true;
+  feed.onmessage = async e => {
+    const d = JSON.parse(e.data);
+    if (d.msg) { say(d.msg); $("update").disabled = false; }
+    if (d.set) { set = d.set; $("rest").value = set.rest; $("max").value = set.max; $("alert").value = set.alert; $("rate").value = set.rate; }
+    if ("rec" in d) { recording = d.rec; $("rec").textContent = recording ? "Stop recording" : "Start recording"; }
+    if (d.s) {
+      live = first ? d.s : merge(live, d.s);
+      live = live.slice(at(live, Date.now() - 600000));
+      if (!first && d.s.length) await grow(d.s);
+    }
+    if (d.m && cur && d.m[0] >= cur.start - 60000 && d.m[0] <= cur.stop + 60000) { M.push(d.m); M.sort((a, b) => a[0] - b[0]); }
+    if (first && cur) { first = false; if (d.s.length && d.s.at(-1)[0] > cur.stop) await loadSessions(); }
+    first = false;
+    render();
+  };
+}
+/** Extends the open session with live readings, or switches to a new session when one begins. */
+async function grow(more) {
+  const newest = sessions[0], t = more[0][0], last = more.at(-1)[0];
+  if (!newest || t > newest.stop + 120000) return loadSessions();
+  newest.stop = Math.max(newest.stop, last);
+  if (cur !== newest || t < cur.start - 120000) return;
+  S = merge(S, more);
+  if (following) { const w = v1 - v0; v1 = cur.stop; v0 = v1 - w; }
+}
+
+/* ---- drawing ---- */
+function prepare(c) {
+  const r = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== Math.round(w * r) || c.height !== Math.round(h * r)) { c.width = Math.round(w * r); c.height = Math.round(h * r); }
+  const g = c.getContext("2d");
+  g.setTransform(r, 0, 0, r, 0, 0);
+  g.clearRect(0, 0, w, h);
+  g.font = "12px system-ui, 'Segoe UI', sans-serif";
+  return [g, w, h];
+}
+/** Draws one line; with more readings than pixels each column keeps its lowest and highest value. */
+function trace(g, a, x, y, width) {
+  g.strokeStyle = "#eb6263"; g.lineWidth = 2; g.lineJoin = "round"; g.beginPath();
+  let prev = -1e15;
+  const go = (t, b) => { t - prev > GAP ? (g.moveTo(x(t) - .5, y(b)), g.lineTo(x(t), y(b))) : g.lineTo(x(t), y(b)); prev = t; };
+  if (a.length < width * 2) for (const [t, b] of a) go(t, b);
+  else {
+    let col = null, lo, hi;
+    const flush = () => { if (lo) (lo[0] < hi[0] ? [lo, hi] : [hi, lo]).forEach(p => go(p[0], p[1])); };
+    for (const p of a) {
+      const c = Math.floor(x(p[0]));
+      if (c !== col) { flush(); col = c; lo = hi = p; }
+      if (p[1] < lo[1]) lo = p;
+      if (p[1] > hi[1]) hi = p;
+    }
+    flush();
+  }
+  g.stroke();
+}
+const span = a => { const s = sum(a) || {min: 60, max: 100}; const lo = Math.floor((s.min - 4) / 10) * 10; return [lo, Math.max(lo + 30, Math.ceil((s.max + 4) / 10) * 10)]; };
+const L = 38, B = 24;
+const X = t => L + (t - v0) / (v1 - v0) * ($("chart").clientWidth - L - 8);
+const T = px => v0 + (px - L) / ($("chart").clientWidth - L - 8) * (v1 - v0);
+
+function drawChart() {
+  const [g, w, h] = prepare($("chart"));
+  if (!cur) { g.fillStyle = "#9c9c9c"; g.fillText("Start a recording to see your heart rate here.", L, h / 2); return; }
+  const a = S.slice(Math.max(0, at(S, v0) - 1), at(S, v1) + 1), [lo, hi] = span(a);
+  const y = b => 18 + (hi - b) / (hi - lo) * (h - B - 18);
+  g.textAlign = "right"; g.textBaseline = "middle"; g.lineWidth = 1;
+  for (let b = lo, step = hi - lo > 80 ? 20 : 10; b <= hi; b += step) {
+    g.strokeStyle = b === lo ? "#474747" : "#303030"; g.beginPath(); g.moveTo(L, y(b)); g.lineTo(w - 8, y(b)); g.stroke();
+    g.fillStyle = "#9c9c9c"; g.fillText(b, L - 8, y(b));
+  }
+  const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 43200, 86400].map(s => s * 1000);
+  const step = steps.find(s => (v1 - v0) / s <= (w - L) / 90) || 86400000 * 7;
+  const origin = $("clock").value === "1" ? zero : new Date(v0).setHours(0, 0, 0, 0);
+  g.textAlign = "center"; g.textBaseline = "alphabetic";
+  for (let t = origin + Math.ceil((v0 - origin) / step) * step; t <= v1; t += step) if (X(t) > L + 20 && X(t) < w - 30) g.fillText(clock(t), X(t), h - 6);
+  g.save(); g.beginPath(); g.rect(L, 0, w - L - 8, h); g.clip();
+  if (set.alert && set.alert > lo && set.alert < hi) {
+    g.strokeStyle = "#9c9c9c"; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(L, y(set.alert)); g.lineTo(w, y(set.alert)); g.stroke(); g.setLineDash([]);
+  }
+  let free = -1;
+  g.textAlign = "left";
+  for (const [i, [t, name]] of M.entries()) {
+    const x = X(t);
+    if (x < L || x > w) continue;
+    g.strokeStyle = "#6b6b6b"; g.beginPath(); g.moveTo(x, 4); g.lineTo(x, h - B); g.stroke();
+    if (x > free) { const n = name || "Marker " + (i + 1); g.fillStyle = "#9c9c9c"; g.fillText(n, x + 4, 13); free = x + g.measureText(n).width + 14; }
+  }
+  trace(g, a, X, y, w - L);
+  if (hover !== null && a.length) {
+    const t = T(hover); let i = at(a, t);
+    if (i && (i === a.length || t - a[i - 1][0] < a[i][0] - t)) i--;
+    const [pt, b] = a[i], x = X(pt);
+    g.strokeStyle = "#9c9c9c"; g.lineWidth = 1; g.beginPath(); g.moveTo(x, 18); g.lineTo(x, h - B); g.stroke();
+    g.fillStyle = "#191919"; g.beginPath(); g.arc(x, y(b), 6, 0, 7); g.fill();
+    g.fillStyle = "#eb6263"; g.beginPath(); g.arc(x, y(b), 4, 0, 7); g.fill();
+    const text = `${b} bpm · ${clock(pt)}`, tw = g.measureText(text).width + 16, tx = Math.min(Math.max(L, x - tw / 2), w - 8 - tw), ty = y(b) > 70 ? y(b) - 38 : y(b) + 14;
+    g.fillStyle = "#303030"; g.beginPath(); g.roundRect(tx, ty, tw, 24, 5); g.fill();
+    g.fillStyle = "#efefef"; g.fillText(text, tx + 8, ty + 16);
+  }
+  g.restore();
+}
+const OX = t => L + (t - cur.start) / Math.max(1, cur.stop - cur.start) * ($("over").clientWidth - L - 8);
+function drawOver() {
+  const [g, w, h] = prepare($("over"));
+  if (!cur) return;
+  const [lo, hi] = span(S);
+  g.fillStyle = "#303030"; g.beginPath(); g.roundRect(Math.max(L, OX(v0)), 0, Math.max(4, Math.min(w - 8, OX(v1)) - Math.max(L, OX(v0))), h, 4); g.fill();
+  trace(g, S, OX, b => 4 + (hi - b) / (hi - lo) * (h - 8), w - L);
+}
+function drawLive() {
+  const last = live.at(-1), fresh = last && Date.now() - last[0] < Math.max(20000, set.rate * 2500);
+  $("bpm").textContent = last && Date.now() - last[0] < 600000 ? last[1] : "--";
+  $("bpm").className = fresh ? "" : "old";
+  $("zoneDot").style.background = fresh ? ZONES[zoneOf(last[1])][1] : "#474747";
+  $("zone").textContent = fresh ? ZONES[zoneOf(last[1])][0] + (set.alert && last[1] >= set.alert ? " · above alert" : "") : last ? "Last reading " + dur(Date.now() - last[0]) + " ago" : "No live data";
+  document.title = fresh ? last[1] + " bpm" : "HeartMon";
+  const [g, w, h] = prepare($("spark")), now = Date.now(), a = live.slice(at(live, now - 300000)), [lo, hi] = span(a);
+  if (a.length) trace(g, a, t => w - 4 - (now - t) / 300000 * (w - 4), b => 4 + (hi - b) / (hi - lo) * (h - 8), w);
+}
+
+/* ---- tables ---- */
+const cell = v => { const d = document.createElement("td"); v instanceof Node ? d.append(v) : d.textContent = v; return d; };
+const button = (text, run, cls = "") => { const b = document.createElement("button"); b.textContent = text; b.className = cls; b.onclick = run; return b; };
+function table(id, heads, rows, empty) {
+  const top = document.createElement("tr");
+  heads.forEach(h => { const c = document.createElement("th"); c.textContent = h; top.append(c); });
+  const body = rows.map(r => { const tr = document.createElement("tr"); tr.append(...r.map(cell)); return tr; });
+  if (!rows.length) { const p = document.createElement("td"); p.textContent = empty; p.className = "dim"; p.style.whiteSpace = "normal"; $(id).replaceChildren(p); }
+  else $(id).replaceChildren(top, ...body);
+}
+function show(t0, t1) { const pad = (t1 - t0) * .05; v0 = t0 - pad; v1 = t1 + pad; following = false; render(); $("chart").scrollIntoView({block: "nearest", behavior: "smooth"}); }
+
+let tablesFor = "";
+function drawTables() {
+  // Rebuilding tables on every reading would steal focus and cost time, so only do it when something changed.
+  const stamp = JSON.stringify([cur && cur.start, M, $("clock").value, zero, Math.floor(S.length / 30)]);
+  if (stamp === tablesFor) return;
+  tablesFor = stamp;
+  const rows = M.map(([t, name], i) => {
+    const end = i + 1 < M.length ? M[i + 1][0] : cur.stop, s = sum(slice(S, t, end));
+    return [button(name || "Marker " + (i + 1), () => show(t, Math.max(end, t + 5000)), "link"), clock(t), dur(end - t), s ? s.avg : "-", s ? s.max : "-", s ? s.min : "-", actions(t, name)];
+  });
+  table("laps", ["Name", "Start", "Length", "Avg", "Max", "Min", ""], rows, "No markers yet. Set one while you play with the button above, on the watch, or with the PC hotkey. Double-click the timeline to add one later.");
+  const rises = [];
+  let j = 0;
+  const found = [];
+  for (let i = 0; i < S.length; i++) {
+    while (S[i][0] - S[j][0] > 30000) j++;
+    let low = S[i]; for (let k = j; k < i; k++) if (S[k][1] <= low[1]) low = S[k];
+    if (S[i][1] - low[1] >= 8) found.push([S[i][1] - low[1], low, S[i]]);
+  }
+  found.sort((a, b) => b[0] - a[0]);
+  for (const f of found) { if (rises.length === 8) break; if (rises.every(r => Math.abs(r[2][0] - f[2][0]) > 45000)) rises.push(f); }
+  table("rises", ["When", "Rise", "From", "To"], rises.map(([d, a, b]) => [button(clock(a[0]), () => show(a[0] - 20000, b[0] + 20000), "link"), "+" + d, a[1], b[1]]), "No rise of 8 bpm or more in this session.");
+}
+function actions(t, name) {
+  const box = document.createElement("span");
+  const edit = button("Rename", async () => { const n = prompt("Marker name", name); if (n === null) return; await post("/relabel", {t, label: n}); await open(cur, true); });
+  const from0 = button("Set as 0:00", () => { zero = t; $("clock").value = "1"; render(); });
+  from0.title = "Count elapsed time from here, to line it up with a replay or video";
+  const gone = button("✕", async () => { await post("/unmark", {t}); await open(cur, true); });
+  gone.setAttribute("aria-label", "Remove marker " + name);
+  box.append(edit, " ", from0, " ", gone);
+  return box;
+}
+function drawStats() {
+  const a = cur ? slice(S, v0, v1) : [], s = sum(a);
+  const items = s ? [["Average", s.avg], ["Highest", s.max], ["Lowest", s.min], ["Change", (a.at(-1)[1] - a[0][1] > 0 ? "+" : "") + (a.at(-1)[1] - a[0][1])], ["Visible", dur(v1 - v0)]] : [];
+  $("stats").replaceChildren(...items.map(([n, v]) => { const d = document.createElement("div"), l = document.createElement("span"); l.textContent = n; d.append(l, v); return d; }));
+  const n = ZONES.map(() => 0);
+  for (const [, b] of a) n[zoneOf(b)]++;
+  $("zones").replaceChildren(...ZONES.flatMap((z, i) => { if (!n[i]) return []; const e = document.createElement("i"); e.style.background = z[1]; e.style.flex = n[i]; return [e]; }));
+  $("legend").replaceChildren(...ZONES.map((z, i) => {
+    const e = document.createElement("span"), dot = document.createElement("i"); dot.className = "swatch"; dot.style.background = z[1];
+    e.append(dot, `${z[0]} ${i ? "from " + zoneFrom(i) : "below " + zoneFrom(1)}: ${a.length ? Math.round(n[i] / a.length * 100) : 0}%`); return e; }));
+}
+let queued = false;
+function render(tables = true) {
+  if (queued) return; queued = true;
+  requestAnimationFrame(() => { queued = false; $("follow").setAttribute("aria-pressed", following); $("follow").textContent = following ? "Following live" : "Follow live"; drawLive(); drawChart(); drawOver(); drawStats(); if (cur) drawTables(); else { $("laps").replaceChildren(); $("rises").replaceChildren(); tablesFor = ""; } });
+}
+
+/* ---- interaction ---- */
+function view(a, b) {
+  if (!cur) return;
+  const all = Math.max(60000, cur.stop - cur.start), w = Math.min(Math.max(b - a, 5000), all * 1.1), mid = (a + b) / 2;
+  v0 = Math.min(Math.max(mid - w / 2, cur.start - all * .05), cur.start + all * 1.05 - w); v1 = v0 + w;
+  render();
+}
+const zoom = (t, f) => view(t - (t - v0) * f, t + (v1 - t) * f);
+const chart = $("chart"), fingers = new Map();
+chart.addEventListener("wheel", e => { e.preventDefault(); if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) { following = false; const d = (v1 - v0) * (e.deltaX || e.deltaY) / 1000; view(v0 + d, v1 + d); } else zoom(T(e.offsetX), Math.exp(e.deltaY / 500)); }, {passive: false});
+chart.addEventListener("pointerdown", e => { chart.setPointerCapture(e.pointerId); fingers.set(e.pointerId, e.offsetX); hover = e.offsetX; render(); });
+chart.addEventListener("pointermove", e => {
+  hover = e.offsetX;
+  if (fingers.has(e.pointerId)) {
+    const before = [...fingers.values()], t = T(fingers.get(e.pointerId));
+    fingers.set(e.pointerId, e.offsetX);
+    const now = [...fingers.values()];
+    if (now.length === 2) { const d0 = Math.abs(before[0] - before[1]), d1 = Math.abs(now[0] - now[1]); hover = null; if (d0 > 20 && d1 > 20) zoom(T((now[0] + now[1]) / 2), d0 / d1); }
+    else { const d = t - T(e.offsetX); if (d) { following = false; view(v0 + d, v1 + d); } }
+  }
+  render();
+});
+for (const n of ["pointerup", "pointercancel"]) chart.addEventListener(n, e => fingers.delete(e.pointerId));
+chart.addEventListener("pointerleave", () => { hover = null; render(); });
+chart.addEventListener("dblclick", async e => {
+  if (!cur) return;
+  const t = Math.round(T(e.offsetX)), label = prompt("Name for the marker at " + clock(t), "");
+  if (label !== null) { await post("/mark", {t, label}); await open(cur, true); }
+});
+chart.addEventListener("keydown", e => {
+  const w = v1 - v0, move = {ArrowLeft: -.1, ArrowRight: .1}[e.key], f = {"+": .7, "-": 1.4}[e.key];
+  if (move) { following = false; view(v0 + w * move, v1 + w * move); } else if (f) zoom((v0 + v1) / 2, f); else return;
+  e.preventDefault();
+});
+const drag = e => { if (!cur || !(e.buttons & 1)) return; following = false; const t = cur.start + (e.offsetX - L) / ($("over").clientWidth - L - 8) * (cur.stop - cur.start), w = v1 - v0; view(t - w / 2, t + w / 2); };
+$("over").addEventListener("pointerdown", e => { $("over").setPointerCapture(e.pointerId); drag(e); });
+$("over").addEventListener("pointermove", drag);
+
+$("session").onchange = e => { following = false; const s = sessions.find(s => s.start === +e.target.value); if (s) open(s); };
+$("clock").onchange = render;
+$("fit").onclick = () => { if (cur) { following = false; v0 = cur.start; v1 = Math.max(cur.stop, cur.start + 60000); render(); } };
+$("follow").onclick = async () => { following = !following; if (following && sessions[0]) { if (cur !== sessions[0]) await open(sessions[0]); v1 = cur.stop; v0 = v1 - 300000; } render(); };
+$("rename").onclick = async () => { if (!cur) return; const name = prompt("Session name", cur.name); if (name !== null) { await post("/rename", {start: cur.start, name}); await loadSessions(cur.start); } };
+$("del").onclick = async () => { if (cur && confirm(`Delete "${cur.name || "Session"}" from ${day(cur.start)}? This cannot be undone.`)) { await post("/delete", {start: cur.start}); await loadSessions(); } };
+$("csv").onclick = () => {
+  if (!cur) return;
+  let next = 0, label = "";
+  // A leading apostrophe keeps spreadsheets from running a marker name as a formula.
+  const safe = s => '"' + (/^[=+\-@]/.test(s) ? "'" : "") + s.replaceAll('"', '""') + '"';
+  const lines = S.map(([t, b]) => { while (next < M.length && M[next][0] <= t) label = M[next++][1]; return `${new Date(t).toISOString()},${((t - zero) / 1000).toFixed(1)},${b},${safe(label)}`; });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["time_utc,elapsed_s,bpm,marker\n" + lines.join("\n")], {type: "text/csv"}));
+  a.download = "heartmon-" + new Date(cur.start).toISOString().slice(0, 16).replace(":", "-") + ".csv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+};
+$("mark").onclick = async () => { await post("/mark"); say("Marker set"); };
+$("rec").onclick = async () => { $("rec").disabled = true; try { await post("/record", {on: recording ? 0 : 1}); say(recording ? "Stopping…" : "Starting on the watch…"); } catch (e) {} $("rec").disabled = false; };
+$("setForm").onsubmit = async e => { e.preventDefault(); await post("/settings", {rest: $("rest").value, max: $("max").value, alert: $("alert").value, rate: $("rate").value}); say("Saved. A new update rate starts with the next update."); };
+$("update").onclick = async () => { $("update").disabled = true; say("Downloading the update…"); try { await post("/update"); say("Installing. The app closes when it is done."); } catch (e) { $("update").disabled = false; } };
+$("pairForm").onsubmit = e => { e.preventDefault(); key = $("code").value.trim().toUpperCase(); location.hash = key; start(); };
+addEventListener("resize", () => render());
+setInterval(() => { if (!document.hidden) drawLive(); }, 5000);
+
+function askCode() { if (feed) feed.close(); $("app").hidden = true; $("pair").hidden = false; $("code").focus(); }
+async function start() {
+  if (!key) return askCode();
+  $("pair").hidden = true; $("app").hidden = false;
+  if (/; wv\)/.test(navigator.userAgent)) $("csv").hidden = true; // Android's web view cannot save files; export from the PC
+  await loadSessions();
+  connect();
+  const info = await get("/info");
+  $("pc").textContent = `Pairing code: ${key}. ` + (info.ips.length ? `PC browser address: http://${info.ips[0]}:${info.port}` : "Connect the phone to Wi-Fi to reach it from the PC.");
+  if (!/; wv\)/.test(navigator.userAgent)) return; // Android asks for confirmation on the phone, so update there
+  const u = await get("/update");
+  $("version").textContent = "Version " + u.now;
+  $("update").hidden = !u.new;
+  $("update").textContent = "Update to " + u.new;
+  if (u.new) say(`Version ${u.new} is available under Settings and PC.`);
+}
+start().catch(() => {});
+</script>
+</html>
