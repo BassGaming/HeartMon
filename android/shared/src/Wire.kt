@@ -13,6 +13,9 @@ data class Batch(val first: Int, val rate: Int, val samples: List<Sample>) {
 /** 1 keeps the watch awake, 5 is what the sensor hub delivers by itself, 30 saves radio time. */
 val RATES = listOf(1, 5, 30)
 
+/** Rate while nobody looks at live data: readings are still taken every second, but the watch sleeps until its sensor hub is full. */
+const val UNWATCHED = 120
+
 const val PATH_SAMPLES = "/hr/samples"
 const val PATH_ACK = "/hr/ack"
 const val PATH_STOP = "/hr/stop"

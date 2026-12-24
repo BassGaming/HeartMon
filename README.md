@@ -3,7 +3,7 @@
 Records heart rate from a Galaxy Watch to an Android phone, with a detailed timeline and a small live overlay for the PC.
 
 ```
-Watch  --Bluetooth, one batch per 1, 5 or 30 s-->  Phone (stores, serves)  --Wi-Fi-->  PC overlay / browser
+Watch  --Bluetooth, one batch per 1, 5 or 30 s while someone watches-->  Phone (stores, serves)  --Wi-Fi-->  PC overlay / browser
 ```
 
 - `android/wear`: watch app. The sensor hub measures while the watch CPU sleeps. It keeps readings until the phone confirms them.
@@ -128,6 +128,7 @@ The first time, the phone asks you to allow installs from HeartMon. Allow it, go
 | Ctrl+Alt+H | Show or hide the overlay |
 | Tray icon | Start/stop, move, size, background, open the timeline |
 | Update rate | In the tray menu or the app settings: 1, 5 (default) or 30 seconds. Only how often data arrives changes; it always records one reading per second. |
+| Battery | The update rate applies while the phone app, a browser tab or the PC overlay is open. Otherwise the watch sends its readings every few minutes and sleeps in between. Background tabs and a hidden overlay count as open too, so close them when you do not need them. |
 | Timeline | Wheel or pinch zooms, drag moves, double-click adds a marker |
 | Set as 0:00 | Counts time from a marker, to line up with a replay |
 

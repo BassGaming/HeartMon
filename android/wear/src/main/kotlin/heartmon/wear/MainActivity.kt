@@ -77,6 +77,11 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        RecorderService.running?.flush() // the number shown may be minutes old
+    }
+
     private fun install() {
         update.isEnabled = false
         status.text = "Downloading…"

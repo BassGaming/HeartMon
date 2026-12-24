@@ -3,6 +3,7 @@ package heartmon.phone
 import heartmon.Batch
 import heartmon.Outbox
 import heartmon.Sample
+import heartmon.UNWATCHED
 import heartmon.decode
 import heartmon.encode
 import heartmon.parseVersion
@@ -75,14 +76,21 @@ class HeartMonTest {
             assertEquals(400, open("/settings?k=${hub.code}&rest=60&max=190&alert=0&rate=2", "POST").responseCode)
             assertEquals(200, open("/settings?k=${hub.code}&rest=60&max=190&alert=0&rate=30", "POST").responseCode)
             assertEquals(30, hub.rate)
-            val live = open("/live?k=${hub.code}").inputStream.bufferedReader()
+            assertEquals(UNWATCHED, hub.wanted)
+            val feed = open("/live?k=${hub.code}")
+            val live = feed.inputStream.bufferedReader()
             assertTrue(live.readLine().contains("\"set\""))
             live.readLine()
+            assertEquals(30, hub.wanted)
             hub.ingest(Batch(0, 5, secs(0, 2) + Sample(t0 + 1500, 0)))
             assertTrue(live.readLine().contains("[${t0 + 2000},80]"))
             live.readLine()
             assertTrue(live.readLine().contains("Watch"))
             assertEquals(1, JSONArray(open("/sessions?k=${hub.code}").inputStream.reader().readText()).length())
+            // A viewer that left is noticed when sending fails; then the watch may save power again.
+            feed.disconnect()
+            for (i in 1..50) if (hub.wanted != UNWATCHED) { hub.ingest(Batch(0, 5, emptyList())); Thread.sleep(20) }
+            assertEquals(UNWATCHED, hub.wanted)
         } finally {
             server.stop()
         }

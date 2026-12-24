@@ -40,6 +40,7 @@ import heartmon.PATH_SAMPLES
 import heartmon.PATH_STOP
 import heartmon.RATES
 import heartmon.Sample
+import heartmon.UNWATCHED
 import heartmon.encode
 import java.io.File
 import java.nio.ByteBuffer
@@ -47,8 +48,9 @@ import java.time.Instant
 
 /**
  * Records through Health Services instead of a raw sensor plus wake lock: the sensor hub measures
- * every second while the main CPU sleeps, and wakes it once per 5 s batch. Health Services cannot deliver faster
- * with the screen off, so only the 1 s rate uses the raw sensor and a wake lock. Everything runs on the main thread.
+ * every second while the main CPU sleeps, and wakes it once per 5 s batch, or only every few minutes while nobody
+ * looks at live data. Health Services cannot deliver faster than 5 s with the screen off, so only the 1 s rate uses
+ * the raw sensor and a wake lock. Everything runs on the main thread.
  */
 class RecorderService : Service(), ExerciseUpdateCallback, MessageClient.OnMessageReceivedListener {
     private val exercise by lazy { HealthServices.getClient(this).exerciseClient }
@@ -66,6 +68,11 @@ class RecorderService : Service(), ExerciseUpdateCallback, MessageClient.OnMessa
     private val awake by lazy { getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HeartMon:live") }
     private var rate = 5
     private var lastPush = 0L
+    private var canLive = true
+    private var quiet = false
+    // The raw sensor covers liveStart onwards and everything up to liveEnd; Health Services readings only fill the rest.
+    private var liveStart = Long.MAX_VALUE
+    private var liveEnd = 0L
 
     override fun onBind(intent: Intent?) = null
 
@@ -90,6 +97,7 @@ class RecorderService : Service(), ExerciseUpdateCallback, MessageClient.OnMessa
 
     private fun begin() {
         if (rate == 1) {
+            stopLive()
             val sensor = sensors.getDefaultSensor(Sensor.TYPE_HEART_RATE, true) ?: sensors.getDefaultSensor(Sensor.TYPE_HEART_RATE)
             if (sensor == null || !sensors.registerListener(live, sensor, SensorManager.SENSOR_DELAY_NORMAL)) return fail("Heart rate sensor unavailable")
             awake.acquire()
@@ -99,29 +107,54 @@ class RecorderService : Service(), ExerciseUpdateCallback, MessageClient.OnMessa
         exercise.getCurrentExerciseInfoAsync().then { info ->
             when (info.exerciseTrackedStatus) {
                 ExerciseTrackedStatus.OTHER_APP_IN_PROGRESS -> fail("Another workout is running. End it first.")
-                ExerciseTrackedStatus.OWNED_EXERCISE_IN_PROGRESS -> report("Measuring…")
+                ExerciseTrackedStatus.OWNED_EXERCISE_IN_PROGRESS -> { report("Measuring…"); applyBatching() }
                 else -> exercise.getCapabilitiesAsync().then { caps ->
-                    val live = BatchingMode.HEART_RATE_5_SECONDS in caps.supportedBatchingModeOverrides
+                    canLive = BatchingMode.HEART_RATE_5_SECONDS in caps.supportedBatchingModeOverrides
+                    val modes = batching()
                     val config = ExerciseConfig.builder(ExerciseType.WORKOUT)
                         .setDataTypes(setOf(DataType.HEART_RATE_BPM))
                         .setIsGpsEnabled(false)
                         .setIsAutoPauseAndResumeEnabled(false)
-                        .setBatchingModeOverrides(if (live) setOf(BatchingMode.HEART_RATE_5_SECONDS) else emptySet())
+                        .setBatchingModeOverrides(modes)
                         .build()
                     if (!stopping && rate != 1) exercise.startExerciseAsync(config).then {
                         if (rate == 1) exercise.endExerciseAsync() // switched while starting
-                        else report(if (live) "Measuring…" else "Live view lags when the screen is off")
+                        else {
+                            report(if (canLive) "Measuring…" else "Live view lags when the screen is off")
+                            if (batching() != modes) applyBatching() // switched while starting
+                        }
                     }
                 }
             }
         }
     }
 
+    private fun batching() = if (canLive && rate != UNWATCHED) setOf(BatchingMode.HEART_RATE_5_SECONDS) else emptySet()
+
+    private fun applyBatching() {
+        val result = exercise.overrideBatchingModesForActiveExerciseAsync(batching())
+        result.addListener({
+            try {
+                result.get()
+                if (rate != UNWATCHED) flush()
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not change batching", e)
+                // Going live must work: ending the exercise starts a new one with the right mode.
+                if (rate != UNWATCHED && rate != 1 && !stopping) exercise.endExerciseAsync()
+            }
+        }, mainExecutor)
+    }
+
+    /** Asks for the readings the sensor hub still holds. */
+    fun flush() { if (rate != 1) exercise.flushAsync() }
+
     override fun onExerciseUpdateReceived(update: ExerciseUpdate) {
         val fresh = update.latestMetrics.getData(DataType.HEART_RATE_BPM)
             .map { Sample(it.getTimeInstant(boot).toEpochMilli(), Math.round(it.value).toInt()) }
             .filter { it.bpm > 0 }
-        if (rate != 1) store(fresh)
+        // The raw sensor keeps running until Health Services has taken over, so a switch leaves no hole.
+        if (rate != 1 && awake.isHeld && fresh.any { it.t > live.last }) stopLive()
+        store(fresh.filter { it.t > liveEnd && it.t < liveStart })
         if (!update.exerciseStateInfo.state.isEnded) return
         // Switching rates ends the exercise on purpose; anything else means the recording is over.
         if (stopping || update.exerciseStateInfo.endReason != ExerciseEndReason.USER_END) { if (rate != 1) finish() }
@@ -139,12 +172,14 @@ class RecorderService : Service(), ExerciseUpdateCallback, MessageClient.OnMessa
     }
 
     private val live = object : SensorEventListener {
-        private var last = 0L
+        var last = 0L
+            private set
         override fun onSensorChanged(event: SensorEvent) {
             val t = boot.toEpochMilli() + event.timestamp / 1_000_000
             val value = Math.round(event.values[0])
             if (value <= 0 || event.accuracy == SensorManager.SENSOR_STATUS_NO_CONTACT || t - last < 900) return
             last = t
+            if (liveStart == Long.MAX_VALUE) liveStart = t
             store(listOf(Sample(t, value)))
         }
         override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {}
@@ -152,16 +187,20 @@ class RecorderService : Service(), ExerciseUpdateCallback, MessageClient.OnMessa
 
     private fun stopLive() {
         sensors.unregisterListener(live)
-        if (awake.isHeld) awake.release()
+        if (!awake.isHeld) return
+        awake.release()
+        liveEnd = live.last
+        liveStart = Long.MAX_VALUE
     }
 
     private fun change(to: Int) {
-        if (to !in RATES || to == rate || stopping) return
+        if (to !in RATES && to != UNWATCHED || to == rate || stopping) return
         val from = rate
         rate = to
-        prefs.edit().putInt("rate", to).apply()
-        if (from == 1) { stopLive(); begin() }
+        if (to != UNWATCHED) prefs.edit().putInt("rate", to).apply()
+        if (from == 1) begin()
         else if (to == 1) { begin(); exercise.endExerciseAsync() }
+        else if (from == UNWATCHED || to == UNWATCHED) applyBatching()
     }
 
     override fun onAvailabilityChanged(dataType: DataType<*, *>, availability: Availability) {}
@@ -223,7 +262,11 @@ class RecorderService : Service(), ExerciseUpdateCallback, MessageClient.OnMessa
     // shortcut: this timer pauses while the CPU sleeps, so the cut-off can come late; use AlarmManager if that matters.
     private val idleCheck = object : Runnable {
         override fun run() {
-            if (SystemClock.elapsedRealtime() - lastReading > 10 * 60_000) stop() else main.postDelayed(this, 60_000)
+            val before = quiet
+            quiet = SystemClock.elapsedRealtime() - lastReading > 10 * 60_000
+            if (quiet && before) return stop()
+            if (quiet) flush() // the sensor hub may still hold readings
+            main.postDelayed(this, 60_000)
         }
     }
 
@@ -248,6 +291,7 @@ class RecorderService : Service(), ExerciseUpdateCallback, MessageClient.OnMessa
     }
 
     private fun fail(message: String) {
+        if (awake.isHeld) { Log.w(TAG, "Staying on the raw sensor: $message"); return }
         report(message)
         stopSelf()
     }

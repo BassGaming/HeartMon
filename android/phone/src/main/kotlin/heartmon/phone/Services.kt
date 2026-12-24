@@ -26,8 +26,8 @@ class WatchListener : WearableListenerService() {
         val hub = Hub.get(this)
         hub.ingest(batch)
         // Checked on every batch, so a lost message or a restarted watch app corrects itself.
-        if (batch.recording && batch.rate != hub.rate)
-            Wearable.getMessageClient(this).sendMessage(event.sourceNodeId, PATH_RATE, byteArrayOf(hub.rate.toByte()))
+        if (batch.recording && batch.rate != hub.wanted)
+            Wearable.getMessageClient(this).sendMessage(event.sourceNodeId, PATH_RATE, byteArrayOf(hub.wanted.toByte()))
         if (batch.recording && !LiveService.running) LiveService.start(this)
         // Confirming rarely saves radio time; the watch resends what is not confirmed yet.
         if (batch.samples.size >= 60 || !batch.recording || batch.samples.any { it.bpm == 0 }) {
